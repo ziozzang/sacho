@@ -1,9 +1,64 @@
+use axum::http::{HeaderMap, HeaderValue};
 use sacho::{
     access,
+    config::Config,
     db::{self, CheckSpec, Observation},
     monitoring,
 };
 use serde_json::Value;
+
+#[test]
+fn internal_or_groups_requires_network_or_membership_even_for_administrators() -> anyhow::Result<()>
+{
+    let database = db::open(":memory:")?;
+    let conn = database.lock().unwrap();
+    conn.execute(
+        "INSERT INTO settings(key,value) VALUES('access.groups',?)",
+        [r#"[{"name":"owners","emails":["owner@example.com"]}]"#],
+    )?;
+    let mut cfg = Config::default();
+    cfg.auth.mode = "auth-proxy".into();
+    cfg.auth.admins = vec!["other-admin@example.com".into()];
+    cfg.auth.internal_client_cidrs = vec!["192.0.2.0/24".parse()?, "2001:db8::/64".parse()?];
+    cfg.auth.internal_client_exclusions = vec!["192.0.2.1".parse()?];
+    cfg.validate()?;
+
+    let spec = CheckSpec {
+        visibility: "internal_or_groups".into(),
+        access_groups: vec!["owners".into()],
+        ..Default::default()
+    };
+    access::validate(&spec)?;
+    for (address, identity, allowed) in [
+        (Some("192.0.2.30"), None, true),
+        (Some("::ffff:192.0.2.30"), None, true),
+        (Some("2001:db8::42"), None, true),
+        (Some("192.0.2.1"), None, false),
+        (Some("192.0.2.30, 203.0.113.1"), None, false),
+        (None, None, false),
+        (Some("203.0.113.1"), None, false),
+        (Some("203.0.113.1"), Some("other-admin@example.com"), false),
+        (Some("203.0.113.1"), Some("OWNER@example.com"), true),
+    ] {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", HeaderValue::from_static("192.0.2.30"));
+        if let Some(address) = address {
+            headers.insert("x-real-ip", HeaderValue::from_static(address));
+        }
+        if let Some(identity) = identity {
+            headers.insert("x-forwarded-email", HeaderValue::from_static(identity));
+        }
+        assert_eq!(
+            access::Reader::new(&conn, &cfg, &headers)?.allowed(&spec),
+            allowed
+        );
+    }
+    let mut duplicate = HeaderMap::new();
+    duplicate.append("x-real-ip", HeaderValue::from_static("192.0.2.30"));
+    duplicate.append("x-real-ip", HeaderValue::from_static("192.0.2.31"));
+    assert!(!access::Reader::new(&conn, &cfg, &duplicate)?.allowed(&spec));
+    Ok(())
+}
 #[test]
 fn queued_public_email_rechecks_current_visibility_but_operational_webhooks_remain_allowed()
 -> anyhow::Result<()> {
