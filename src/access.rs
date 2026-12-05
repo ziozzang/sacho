@@ -9,6 +9,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
+use std::net::IpAddr;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Group {
@@ -25,16 +26,17 @@ pub fn validate(spec: &CheckSpec) -> Result<()> {
     ensure!(
         matches!(
             spec.visibility.as_str(),
-            "public" | "authenticated" | "groups"
+            "public" | "authenticated" | "groups" | "internal_or_groups"
         ),
-        "visibility must be public, authenticated or groups"
+        "visibility must be public, authenticated, groups or internal_or_groups"
     );
     ensure!(
         spec.access_groups.len() <= 32 && spec.access_groups.iter().all(|g| valid_group(g)),
         "invalid access group names"
     );
     ensure!(
-        spec.visibility != "groups" || !spec.access_groups.is_empty(),
+        !matches!(spec.visibility.as_str(), "groups" | "internal_or_groups")
+            || !spec.access_groups.is_empty(),
         "group visibility requires at least one access group"
     );
     Ok(())
@@ -99,6 +101,32 @@ pub struct Reader {
     email: Option<String>,
     admin: bool,
     memberships: HashSet<String>,
+    internal: bool,
+}
+
+fn internal_client(cfg: &Config, headers: &HeaderMap) -> bool {
+    // Hangang reconstructs this field from the transport peer (or its trusted
+    // proxy chain). Sacho must only be reachable through that trusted gateway.
+    let mut values = headers.get_all("x-real-ip").iter();
+    let Some(ip) = values
+        .next()
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<IpAddr>().ok())
+        .map(|ip| ip.to_canonical())
+    else {
+        return false;
+    };
+    values.next().is_none()
+        && cfg
+            .auth
+            .internal_client_cidrs
+            .iter()
+            .any(|net| net.contains(&ip))
+        && !cfg
+            .auth
+            .internal_client_exclusions
+            .iter()
+            .any(|excluded| excluded.to_canonical() == ip)
 }
 impl Reader {
     pub fn new(conn: &Connection, cfg: &Config, headers: &HeaderMap) -> Result<Self> {
@@ -119,20 +147,23 @@ impl Reader {
             email,
             admin,
             memberships,
+            internal: internal_client(cfg, headers),
         })
     }
     pub fn allowed(&self, spec: &CheckSpec) -> bool {
+        let in_group = || {
+            spec.access_groups
+                .iter()
+                .any(|group| self.memberships.contains(group))
+        };
+        if spec.visibility == "internal_or_groups" {
+            return self.internal || in_group();
+        }
         self.admin
             || match spec.visibility.as_str() {
                 "public" => true,
                 "authenticated" => self.email.is_some(),
-                "groups" => {
-                    self.email.is_some()
-                        && spec
-                            .access_groups
-                            .iter()
-                            .any(|g| self.memberships.contains(g))
-                }
+                "groups" => in_group(),
                 _ => false,
             }
     }

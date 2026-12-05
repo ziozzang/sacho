@@ -53,6 +53,10 @@ pub struct Auth {
     pub email_header: String,
     pub admins: Vec<String>,
     pub logout_url: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub internal_client_cidrs: Vec<ipnet::IpNet>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub internal_client_exclusions: Vec<std::net::IpAddr>,
 }
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -88,6 +92,8 @@ impl Default for Auth {
             email_header: "X-Forwarded-Email".into(),
             admins: vec![],
             logout_url: None,
+            internal_client_cidrs: vec![],
+            internal_client_exclusions: vec![],
         }
     }
 }
@@ -202,6 +208,12 @@ impl Config {
             self.auth.mode == "no-auth" || self.auth.mode == "auth-proxy",
             "auth mode must be no-auth or auth-proxy"
         );
+        if !self.auth.internal_client_cidrs.is_empty() {
+            ensure!(
+                self.auth.mode == "auth-proxy" && bind.ip().is_loopback(),
+                "internal client ranges require auth-proxy mode and a loopback bind"
+            );
+        }
         if let Some(url) = &self.auth.logout_url {
             ensure!(
                 (url.starts_with('/') && !url.starts_with("//") && !url.contains('\\'))

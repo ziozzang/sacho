@@ -49,6 +49,26 @@ email lists and notification destinations. Only explicitly enabled scalar displa
 values are public. The `/admin` HTML contains no private state; its API requests
 still require identity even if you choose to leave that static shell public.
 
+### Internal network or selected groups
+
+Set an item's visibility to `internal_or_groups` to allow anonymous reads from
+specified internal ranges and require access group membership elsewhere. Use a
+group with one email address to allow only that sign-in identity off-network.
+Administrator status alone grants no access to the item's dashboard data.
+
+Keep Sacho on loopback and set `internal_client_cidrs` under `[auth]`. For
+example, use `["192.0.2.0/24"]` for a test network. Use
+`internal_client_exclusions = ["192.0.2.1"]` to exclude a router or relay that
+can represent outside requests. Internal users need a route that preserves their
+address. Missing, duplicate or invalid addresses receive no network exemption.
+
+Sacho uses the single `X-Real-IP` value reconstructed by Hangang. Only a trusted
+gateway may forward traffic to Sacho. It must replace client IP headers and
+pass only authenticator-verified email identities. The browser uses
+`/api/account/status`, `/api/account/history/{id}` and `/api/account/incidents`
+for signed-in requests. Protect the full `/api/account` prefix on every hostname,
+as in the Hangang example, and keep these responses out of shared caches.
+
 ## systemd
 
 Copy [`deploy/sacho.service`](../deploy/sacho.service) and adjust paths/user. Run the
